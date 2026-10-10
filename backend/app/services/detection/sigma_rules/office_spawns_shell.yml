@@ -20,5 +20,5 @@ detection:
       - '\mshta.exe'
   condition: selection_parent and selection_child
 tags:
-  - attack.initial_access
-  - attack.t1566.001
+  - attack.execution
+  - attack.t1059

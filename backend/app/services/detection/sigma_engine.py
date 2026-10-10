@@ -14,7 +14,17 @@ from sigma.conditions import (
     ConditionValueExpression,
 )
 from sigma.rule import SigmaRule
-from sigma.types import SigmaBool, SigmaNull, SigmaNumber, SigmaRegularExpression
+from sigma.types import (
+    CompareOperators,
+    SigmaBool,
+    SigmaCasedString,
+    SigmaCompareExpression,
+    SigmaNull,
+    SigmaNumber,
+    SigmaRegularExpression,
+    SigmaRegularExpressionFlag,
+    SigmaString,
+)
 
 from .ocsf_pipeline import get_ocsf_pipeline
 
@@ -31,14 +41,11 @@ class Match(NamedTuple):
     rule_id: str
     technique_ids: list[str]
     evidence: dict[str, Any]
-
-
-# TODO: SSH brute-force (needs correlation across multiple auth events)
-# TODO: abnormal data volume (needs session-level aggregation)
+    tactics: tuple[str, ...] = ()
 
 
 def _get_field(ev: dict[str, Any], path: str) -> Any:
-    curr = ev
+    curr: Any = ev
     for p in path.split("."):
         if not isinstance(curr, dict) or p not in curr:
             return None
@@ -46,9 +53,95 @@ def _get_field(ev: dict[str, Any], path: str) -> Any:
     return curr
 
 
+def _to_number(val: Any) -> float | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    if isinstance(val, (int, float)):
+        return float(val)
+    if isinstance(val, str):
+        s = val.strip()
+        if not s:
+            return None
+        try:
+            return float(s)
+        except ValueError:
+            return None
+    return None
+
+
+def _match_single_value(sigma_val: Any, candidate: Any, field: str) -> tuple[bool, Any]:
+    """Match one concrete field value against a typed pySigma value node."""
+    if isinstance(sigma_val, SigmaNull):
+        return (candidate is None), None
+
+    if candidate is None:
+        return False, None
+
+    if isinstance(sigma_val, SigmaBool):
+        if isinstance(candidate, bool):
+            return (candidate is sigma_val.boolean), candidate
+        return False, None
+
+    if isinstance(sigma_val, SigmaNumber):
+        num = _to_number(candidate)
+        if num is None:
+            return False, None
+        return (num == float(sigma_val.number)), candidate
+
+    if isinstance(sigma_val, SigmaCompareExpression):
+        num = _to_number(candidate)
+        if num is None:
+            return False, None
+        target = float(sigma_val.number.number)
+        op = sigma_val.op
+        if op == CompareOperators.LT:
+            ok = num < target
+        elif op == CompareOperators.LTE:
+            ok = num <= target
+        elif op == CompareOperators.GT:
+            ok = num > target
+        elif op == CompareOperators.GTE:
+            ok = num >= target
+        else:
+            raise SigmaEngineError(f"Unsupported Sigma compare operator '{op}' for field '{field}'")
+        return ok, candidate
+
+    if isinstance(sigma_val, SigmaRegularExpression):
+        pat = str(sigma_val.regexp)
+        flags = 0
+        if SigmaRegularExpressionFlag.IGNORECASE in sigma_val.flags:
+            flags |= re.IGNORECASE
+        if SigmaRegularExpressionFlag.MULTILINE in sigma_val.flags:
+            flags |= re.MULTILINE
+        if SigmaRegularExpressionFlag.DOTALL in sigma_val.flags:
+            flags |= re.DOTALL
+        try:
+            if re.search(pat, str(candidate), flags):
+                return True, str(candidate)
+        except re.error as e:
+            raise SigmaEngineError(f"Invalid regex pattern '{pat}' for field '{field}': {e}") from e
+        return False, None
+
+    if isinstance(sigma_val, SigmaString):
+        pat = str(sigma_val.to_regex().regexp)
+        flags = re.DOTALL
+        if not isinstance(sigma_val, SigmaCasedString):
+            flags |= re.IGNORECASE
+        try:
+            if re.fullmatch(pat, str(candidate), flags):
+                return True, str(candidate)
+        except re.error as e:
+            raise SigmaEngineError(f"Invalid regex pattern '{pat}' for field '{field}': {e}") from e
+        return False, None
+
+    raise SigmaEngineError(
+        f"Unsupported Sigma value type '{type(sigma_val).__name__}' for field '{field}'."
+    )
+
+
 def _evaluate_node(node: Any, event: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
     """Evaluate a pySigma AST node against an event dictionary.
-    
+
     Returns:
         (matched, evidence_dict)
     """
@@ -72,40 +165,24 @@ def _evaluate_node(node: Any, event: dict[str, Any]) -> tuple[bool, dict[str, An
         return any_matched, evidence
 
     if isinstance(node, ConditionNOT):
-        # A NOT condition passes if its child fails.
-        # It's a filter, so we don't return evidence from it.
+        # A NOT condition passes if its child fails (filter).
         matched, _ = _evaluate_node(node.args[0], event)
         if not matched:
             return True, {}
         return False, {}
 
     if isinstance(node, ConditionFieldEqualsValueExpression):
-        # Known limitation: this evaluator currently only supports string-type Sigma values
-        # (endswith/contains/re/plain equality via regex). SigmaNumber, SigmaBool, SigmaNull
-        # field types are NOT YET supported and will need explicit handling before any rule
-        # using numeric comparisons (e.g. port numbers, byte thresholds) is added —
-        # flag this as a known limitation for future Zeek-based rules.
-        if not (isinstance(node.value, SigmaRegularExpression) or hasattr(node.value, "to_regex")):
-            raise SigmaEngineError(
-                f"Unsupported Sigma value type '{type(node.value).__name__}' for field '{node.field}'. "
-                "Only string-type Sigma values (endswith/contains/re/plain equality via regex) are currently supported."
-            )
-
         val = _get_field(event, node.field)
-        if val is None:
+        if isinstance(val, (list, tuple)) and not isinstance(node.value, SigmaNull):
+            for item in val:
+                ok, matched_val = _match_single_value(node.value, item, node.field)
+                if ok:
+                    return True, {node.field: matched_val}
             return False, {}
 
-        if isinstance(node.value, SigmaRegularExpression):
-            pat = str(node.value.regexp)
-        else:
-            pat = str(node.value.to_regex().regexp)
-
-        try:
-            if re.match(f"^{pat}$", str(val), re.IGNORECASE):
-                return True, {node.field: str(val)}
-        except re.error as e:
-            raise SigmaEngineError(f"Invalid regex pattern '{pat}' for field '{node.field}': {e}") from e
-
+        ok, matched_val = _match_single_value(node.value, val, node.field)
+        if ok:
+            return True, {node.field: matched_val}
         return False, {}
 
     if isinstance(node, ConditionValueExpression):
@@ -113,7 +190,7 @@ def _evaluate_node(node: Any, event: dict[str, Any]) -> tuple[bool, dict[str, An
             "Keyword search without field name is not supported. Rules must specify field names."
         )
 
-    return False, {}
+    raise SigmaEngineError(f"Unsupported Sigma condition node '{type(node).__name__}'")
 
 
 class SigmaEngine:
@@ -153,16 +230,21 @@ class SigmaEngine:
             matched, evidence = _evaluate_node(node, event)
             if matched:
                 technique_ids = []
+                tactics = []
                 for t in rule.tags:
-                    if t.namespace == "attack" and re.match(r"^t\d+", t.name, re.IGNORECASE):
-                        # Ensure uppercase technique ID format: "t1566.001" -> "T1566.001"
-                        technique_ids.append("T" + t.name[1:])
-                
+                    if t.namespace == "attack":
+                        if re.match(r"^t\d+", t.name, re.IGNORECASE):
+                            # Ensure uppercase technique ID format: "t1566.001" -> "T1566.001"
+                            technique_ids.append("T" + t.name[1:].upper())
+                        else:
+                            tactics.append(t.name.replace("_", " ").title())
+
                 matches.append(Match(
                     rule_title=rule.title,
                     rule_id=str(rule.id) if rule.id else "",
                     technique_ids=technique_ids,
-                    evidence=evidence
+                    evidence=evidence,
+                    tactics=tuple(tactics),
                 ))
         return matches
 

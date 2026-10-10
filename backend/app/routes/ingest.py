@@ -1,80 +1,107 @@
-"""Forensic log ingestion routes (Sysmon, auditd, SSH auth.log, Zeek).
+"""Forensic log ingestion routes (Sysmon, auditd, SSH auth.log, Zeek, Windows logs).
 
 Parses raw log events into OCSF-compatible dictionaries and pipes them
 into the live detection and graph pipeline with source="live".
 """
 from __future__ import annotations
 
-import json
-import re
+import uuid
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from sqlmodel import Session
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from sqlmodel import Session, desc, select
 
 from ..database import get_session
-from ..schemas import IngestResponse, RawIngestRequest
-from ..services import pipeline
-from ..services.parsers.auditd_to_ocsf import AuditdParseError, parse_execve, parse_file_watch
-from ..services.parsers.ssh_auth_to_ocsf import SshAuthParseError, parse_auth_log_line
-from ..services.parsers.sysmon_to_ocsf import SysmonParseError, parse_sysmon_eid1
-from ..services.parsers.zeek_to_ocsf import ZeekParseError, parse_conn_log
+from ..models import IgnoredLogRecord
+from ..schemas import IgnoredRecordSummary, IngestResponse, RawIngestRequest
+from ..services import ingest_extractor, pipeline
 
 router = APIRouter(prefix="/api/ingest", tags=["ingest"])
 
-_AUDITD_KV_RE = re.compile(r'(\w+)=(?:"([^"]*)"|(\S+))')
 
+def _persist_and_respond(
+    session: Session,
+    *,
+    source_type: str,
+    site_id: str,
+    extraction: ingest_extractor.ExtractionResult,
+) -> IngestResponse:
+    run_id = f"ING-{uuid.uuid4().hex[:10]}"
+    site = (site_id or "").strip() or "site-unknown"
 
-def _parse_auditd_line(line: str) -> dict[str, Any]:
-    matches = _AUDITD_KV_RE.findall(line)
-    if not matches:
-        return {}
-    d: dict[str, Any] = {}
-    for k, v_quoted, v_unquoted in matches:
-        d[k] = v_quoted if v_quoted != "" else v_unquoted
-    m = re.search(r"msg=audit\((\d+(?:\.\d+)?):(\d+)\)", line)
-    if m:
-        d["time"] = m.group(1)
-        d["serial"] = m.group(2)
-        d["event_id"] = f"auditd-{m.group(1)}-{m.group(2)}"
-    return d
+    for ign in extraction.ignored_records:
+        session.add(
+            IgnoredLogRecord(
+                ingest_run_id=run_id,
+                source_type=source_type,
+                site_id=site,
+                line_number=ign.get("line_number"),
+                reason=ign.get("reason", ""),
+                raw_line=ign.get("raw", ""),
+                source="live",
+            )
+        )
+    if extraction.ignored_records:
+        session.commit()
 
+    ignored_summaries = [
+        IgnoredRecordSummary(
+            line_number=ign.get("line_number"),
+            reason=ign.get("reason", ""),
+            raw=ign.get("raw", ""),
+        )
+        for ign in extraction.ignored_records[:50]
+    ]
 
-def _parse_single_record(record: Any, source_type: str, site_id: str) -> dict[str, Any]:
-    if source_type in ("sysmon", "sysmon_eid1"):
-        return parse_sysmon_eid1(record, site_id=site_id)
-    elif source_type in ("auditd_execve", "execve"):
-        if isinstance(record, str) and not record.strip().startswith("{"):
-            record = _parse_auditd_line(record)
-        elif isinstance(record, dict):
-            record = dict(record)
-            if "serial" not in record and "event_id" not in record:
-                m = re.search(r"audit\((\d+(?:\.\d+)?):(\d+)\)", str(record.get("msg", "")))
-                if m:
-                    record["time"] = record.get("time") or m.group(1)
-                    record["serial"] = m.group(2)
-        return parse_execve(record, site_id=site_id)
-    elif source_type in ("auditd_file", "file_watch"):
-        if isinstance(record, str) and not record.strip().startswith("{"):
-            record = _parse_auditd_line(record)
-        elif isinstance(record, dict):
-            record = dict(record)
-            if "serial" not in record and "event_id" not in record:
-                m = re.search(r"audit\((\d+(?:\.\d+)?):(\d+)\)", str(record.get("msg", "")))
-                if m:
-                    record["time"] = record.get("time") or m.group(1)
-                    record["serial"] = m.group(2)
-        return parse_file_watch(record, site_id=site_id)
-    elif source_type in ("ssh_auth", "auth_log", "auth"):
-        if isinstance(record, dict):
-            line = record.get("message") or record.get("line") or str(record)
-        else:
-            line = str(record)
-        return parse_auth_log_line(line, site_id=site_id)
-    elif source_type in ("zeek", "zeek_conn", "conn_log"):
-        return parse_conn_log(record, site_id=site_id)
-    else:
-        raise ValueError(f"Unsupported source_type: '{source_type}'")
+    parsed_count = len(extraction.parsed_events)
+    ignored_count = len(extraction.ignored_records)
+    rejected_count = len(extraction.errors)
+
+    if extraction.total_examined == 0:
+        return IngestResponse(
+            source_type=source_type,
+            total_examined=0,
+            parsed=0,
+            ingested=0,
+            duplicates=0,
+            ignored=0,
+            rejected=0,
+            errors=extraction.errors or ["No records provided"],
+            ignored_records=[],
+            status="no_data",
+        )
+
+    if not extraction.parsed_events:
+        status = "no_target_events" if (ignored_count > 0 and rejected_count == 0) else "error"
+        return IngestResponse(
+            source_type=source_type,
+            total_examined=extraction.total_examined,
+            parsed=0,
+            ingested=0,
+            duplicates=0,
+            ignored=ignored_count,
+            rejected=rejected_count,
+            errors=extraction.errors,
+            ignored_records=ignored_summaries,
+            status=status,
+        )
+
+    res = pipeline.ingest_events(session, extraction.parsed_events, source="live")
+    status = "success" if rejected_count == 0 else "partial"
+
+    return IngestResponse(
+        source_type=source_type,
+        total_examined=extraction.total_examined,
+        parsed=parsed_count,
+        ingested=res.get("ingested", 0),
+        duplicates=res.get("duplicates", 0),
+        ignored=ignored_count,
+        rejected=rejected_count,
+        errors=extraction.errors,
+        ignored_records=ignored_summaries,
+        incident_id=res.get("incident_id"),
+        status=status,
+    )
 
 
 @router.post("/raw", response_model=IngestResponse)
@@ -85,39 +112,27 @@ def ingest_raw(
     if not req.records:
         return IngestResponse(
             source_type=req.source_type,
+            total_examined=0,
+            parsed=0,
             ingested=0,
             duplicates=0,
+            ignored=0,
+            rejected=0,
             errors=["No records provided"],
             status="no_data",
         )
 
-    parsed_events: list[dict[str, Any]] = []
-    errors: list[str] = []
-
-    for idx, rec in enumerate(req.records):
-        try:
-            ocsf_ev = _parse_single_record(rec, req.source_type, req.site_id)
-            parsed_events.append(ocsf_ev)
-        except Exception as e:
-            errors.append(f"Record {idx}: {e}")
-
-    if not parsed_events:
-        return IngestResponse(
-            source_type=req.source_type,
-            ingested=0,
-            duplicates=0,
-            errors=errors,
-            status="error",
-        )
-
-    res = pipeline.ingest_events(session, parsed_events, source="live")
-    return IngestResponse(
+    extraction = ingest_extractor.extract_and_parse_records(
+        req.records,
         source_type=req.source_type,
-        ingested=res.get("ingested", 0),
-        duplicates=res.get("duplicates", 0),
-        errors=errors,
-        incident_id=res.get("incident_id"),
-        status="success" if not errors else "partial",
+        site_id=req.site_id,
+        collection_year=req.collection_year,
+    )
+    return _persist_and_respond(
+        session,
+        source_type=req.source_type,
+        site_id=req.site_id,
+        extraction=extraction,
     )
 
 
@@ -125,59 +140,80 @@ def ingest_raw(
 async def ingest_file(
     file: UploadFile = File(...),
     source_type: str = Form(...),
-    site_id: str = Form("site-01"),
+    site_id: str = Form("site-unknown"),
+    collection_year: int | None = Form(None),
     session: Session = Depends(get_session),
 ) -> IngestResponse:
-    content = await file.read()
-    text = content.decode("utf-8", errors="replace")
+    # Bounded chunked read to avoid unbounded memory allocation
+    chunks: list[bytes] = []
+    total_bytes = 0
+    chunk_size = 1024 * 1024
+    while True:
+        chunk = await file.read(chunk_size)
+        if not chunk:
+            break
+        total_bytes += len(chunk)
+        if total_bytes > ingest_extractor.MAX_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Uploaded file exceeds maximum allowed size of {ingest_extractor.MAX_UPLOAD_BYTES // (1024 * 1024)} MB",
+            )
+        chunks.append(chunk)
+    content = b"".join(chunks)
 
-    records: list[Any] = []
-    if source_type in ("sysmon", "sysmon_eid1"):
-        xml_events = re.findall(r"<Event[\s\S]*?<\/Event>", text)
-        if xml_events:
-            records = xml_events
-        else:
-            for line in text.splitlines():
-                line = line.strip()
-                if line:
-                    try:
-                        records.append(json.loads(line))
-                    except json.JSONDecodeError:
-                        records.append(line)
-    elif source_type in ("zeek", "zeek_conn", "conn_log"):
-        fields: list[str] = []
-        for line in text.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            if line.startswith("#fields"):
-                fields = line.split()[1:]
-                continue
-            if line.startswith("#"):
-                continue
-            if fields:
-                parts = line.split("\t")
-                if len(parts) == len(fields):
-                    records.append(dict(zip(fields, parts)))
-                else:
-                    try:
-                        records.append(json.loads(line))
-                    except json.JSONDecodeError:
-                        records.append(line)
-            else:
-                try:
-                    records.append(json.loads(line))
-                except json.JSONDecodeError:
-                    records.append(line)
-    else:
-        for line in text.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                records.append(json.loads(line))
-            except json.JSONDecodeError:
-                records.append(line)
+    try:
+        extraction = ingest_extractor.extract_and_parse_file_bytes(
+            content,
+            filename=file.filename or "",
+            source_type=source_type,
+            site_id=site_id,
+            collection_year=collection_year,
+        )
+    except ValueError as e:
+        return IngestResponse(
+            source_type=source_type,
+            total_examined=1,
+            parsed=0,
+            ingested=0,
+            duplicates=0,
+            ignored=0,
+            rejected=1,
+            errors=[str(e)],
+            status="error",
+        )
 
-    req = RawIngestRequest(source_type=source_type, records=records, site_id=site_id)
-    return ingest_raw(req, session)
+    return _persist_and_respond(
+        session,
+        source_type=source_type,
+        site_id=site_id,
+        extraction=extraction,
+    )
+
+
+@router.get("/ignored")
+def list_ignored_records(
+    limit: int = Query(100, ge=1, le=500),
+    source_type: str | None = Query(None),
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    """Inspect intentionally ignored raw log lines preserved during live ingestion."""
+    q = select(IgnoredLogRecord).order_by(desc(IgnoredLogRecord.id))
+    if source_type:
+        q = q.where(IgnoredLogRecord.source_type == source_type)
+    rows = session.exec(q.limit(limit)).all()
+    return {
+        "items": [
+            {
+                "id": r.id,
+                "ingest_run_id": r.ingest_run_id,
+                "source_type": r.source_type,
+                "site_id": r.site_id,
+                "line_number": r.line_number,
+                "reason": r.reason,
+                "raw_line": r.raw_line,
+                "created_at": r.created_at,
+            }
+            for r in rows
+        ],
+        "total": len(rows),
+    }

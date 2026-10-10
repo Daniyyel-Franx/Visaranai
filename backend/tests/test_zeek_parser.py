@@ -4,7 +4,11 @@ from __future__ import annotations
 import pytest
 
 from app.services import graph_builder, normalizer
-from app.services.parsers.zeek_to_ocsf import ZeekParseError, parse_conn_log
+from app.services.parsers.zeek_to_ocsf import (
+    ZeekParseError,
+    classify_and_parse_zeek_tsv,
+    parse_conn_log,
+)
 
 
 @pytest.fixture
@@ -163,3 +167,59 @@ def test_parse_conn_log_malformed_input_raises_exception(malformed_record, error
     """Assert malformed Zeek rows raise ZeekParseError with clear error messages."""
     with pytest.raises(ZeekParseError, match=error_match):
         parse_conn_log(malformed_record)
+
+
+def test_zeek_tsv_with_full_metadata_headers_and_invalid_row():
+    """Verify full Zeek TSV header parsing, escapes, unset markers, and line-level errors."""
+    tsv = (
+        "#separator \\x09\n"
+        "#set_separator\t,\n"
+        "#empty_field\t(empty)\n"
+        "#unset_field\t-\n"
+        "#path\tconn\n"
+        "#open\t2026-10-13-14-00-00\n"
+        "#fields\tts\tuid\tid.orig_h\tid.orig_p\tid.resp_h\tid.resp_p\tproto\tservice\tduration\torig_bytes\tresp_bytes\tconn_state\thistory\ttunnel_parents\n"
+        "#types\ttime\tstring\taddr\tport\taddr\tport\tenum\tstring\tinterval\tcount\tcount\tstring\tstring\tset[string]\n"
+        "1760364191.100000\tCZEEK001\t192.168.56.102\t49716\t192.168.56.101\t22\ttcp\tssh\t0.15\t1200\t2400\tSF\tShADadFf\t(empty)\n"
+        "1760364195.200000\tCZEEK002\t192.168.56.102\t49720\t192.168.56.101\t2222\ttcp\t-\t-\t-\t-\tREJ\tSr\t-\n"
+        "bad_row_too_few_cols\tCZEEK003\n"
+        "#close\t2026-10-13-14-10-00\n"
+    )
+    rows = classify_and_parse_zeek_tsv(tsv)
+    assert len(rows) == 3
+
+    r1, r2, r3 = rows
+    assert r1.status == "parsed"
+    ev1 = r1.event
+    assert ev1["event_id"] == "ZEEK-CZEEK001"
+    assert ev1["src_endpoint"]["ip"] == "192.168.56.102"
+    assert ev1["dst_endpoint"]["ip"] == "192.168.56.101"
+    assert ev1["dst_endpoint"]["port"] == 22
+    assert ev1["traffic"]["bytes_out"] == 1200
+    assert ev1["unmapped"]["zeek"]["tunnel_parents"] == []
+    assert ev1["unmapped"]["zeek_meta"]["path"] == "conn"
+    assert ev1["unmapped"]["zeek_meta"]["open"] == "2026-10-13-14-00-00"
+
+    assert r2.status == "parsed"
+    ev2 = r2.event
+    assert ev2["traffic"]["duration_ms"] is None
+    assert ev2["traffic"]["bytes_out"] is None
+    assert ev2["traffic"]["bytes_in"] is None
+    assert ev2["unmapped"]["zeek"]["service"] is None
+    assert ev2["unmapped"]["zeek"]["tunnel_parents"] is None
+
+    assert r3.status == "rejected"
+    assert "Line 11" in r3.reason
+
+
+def test_zeek_tsv_rejects_non_conn_path():
+    tsv = (
+        "#separator \\x09\n"
+        "#path\tdns\n"
+        "#fields\tts\tuid\n"
+        "1760364191.0\tC123\n"
+    )
+    rows = classify_and_parse_zeek_tsv(tsv)
+    assert len(rows) == 1
+    assert rows[0].status == "rejected"
+    assert "expected 'conn'" in rows[0].reason

@@ -51,12 +51,145 @@ def _normalize_timestamp(ts: str) -> str:
         raise SysmonParseError(f"Invalid timestamp format '{clean}': {e}") from e
 
 
+_SYSMON_META_KEYS = (
+    "EventID",
+    "EventRecordID",
+    "Provider",
+    "ProviderGuid",
+    "Channel",
+    "SecurityUserID",
+    "Computer",
+    "UtcTime",
+    "TimeCreated",
+    "ProcessGuid",
+    "ParentProcessGuid",
+    "ProcessId",
+    "ParentProcessId",
+    "RuleName",
+    "Hashes",
+    "CurrentDirectory",
+    "OriginalFileName",
+    "ParentCommandLine",
+    "ParentUser",
+    "LogonId",
+    "LogonGuid",
+    "IntegrityLevel",
+    "TerminalSessionId",
+    "FileVersion",
+    "Description",
+    "Product",
+    "Company",
+)
+
+
+def _local_tag(elem: ET.Element) -> str:
+    return elem.tag.split("}")[-1]
+
+
+def _check_safe_xml(text: str) -> None:
+    upper = text.upper()
+    if "<!DOCTYPE" in upper or "<!ENTITY" in upper:
+        raise SysmonParseError("XML DOCTYPE/ENTITY declarations are rejected for safety")
+
+
+def extract_xml_events(xml_input: str | bytes) -> list[ET.Element]:
+    """Parse an XML document containing either a single <Event> or an <Events> collection.
+
+    Handles XML declarations, UTF-8 BOM, and XML namespaces without regex splitting.
+    """
+    if isinstance(xml_input, bytes):
+        try:
+            text = xml_input.decode("utf-8-sig")
+        except UnicodeDecodeError as e:
+            raise SysmonParseError(f"Sysmon XML is not valid UTF-8: {e}") from e
+    elif isinstance(xml_input, str):
+        text = xml_input.lstrip("\ufeff")
+    else:
+        raise SysmonParseError(f"Unsupported XML input type: {type(xml_input).__name__}")
+
+    if not text.strip():
+        raise SysmonParseError("Sysmon XML document is empty")
+
+    _check_safe_xml(text)
+
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError as e:
+        raise SysmonParseError(f"Malformed or truncated Sysmon XML: {e}") from e
+
+    root_tag = _local_tag(root)
+    if root_tag == "Event":
+        return [root]
+    if root_tag == "Events":
+        events = [child for child in root if _local_tag(child) == "Event"]
+        if not events:
+            raise SysmonParseError("Sysmon <Events> document contains no <Event> elements")
+        return events
+
+    raise SysmonParseError(f"Expected root XML tag 'Event' or 'Events', got '{root_tag}'")
+
+
+def _parse_hashes(raw_hashes: str) -> dict[str, str]:
+    parsed: dict[str, str] = {}
+    for part in raw_hashes.split(","):
+        part = part.strip()
+        if "=" in part:
+            algo, digest = part.split("=", 1)
+            algo_clean = algo.strip()
+            digest_clean = digest.strip()
+            if algo_clean and digest_clean:
+                parsed[algo_clean] = digest_clean
+    return parsed
+
+
+def _validate_sysmon_provider_channel(flat: dict[str, Any], *, require_eid: bool = False) -> None:
+    provider = flat.get("Provider")
+    if provider is not None and str(provider).strip():
+        prov_str = str(provider).strip()
+        if prov_str.lower() != "microsoft-windows-sysmon":
+            raise SysmonParseError(
+                f"Unsupported event provider '{prov_str}'; expected 'Microsoft-Windows-Sysmon'"
+            )
+
+    channel = flat.get("Channel")
+    if channel is not None and str(channel).strip():
+        chan_str = str(channel).strip()
+        if "sysmon" not in chan_str.lower():
+            raise SysmonParseError(
+                f"Unsupported event channel '{chan_str}'; expected 'Microsoft-Windows-Sysmon/Operational'"
+            )
+
+    if require_eid and not str(flat.get("EventID") or "").strip():
+        raise SysmonParseError("Sysmon XML <System> block missing required <EventID>")
+
+
+def _build_sysmon_metadata(flat: dict[str, Any]) -> dict[str, Any]:
+    meta: dict[str, Any] = {}
+    for key in _SYSMON_META_KEYS:
+        val = flat.get(key)
+        if val is not None and str(val).strip() != "":
+            meta[key] = str(val).strip()
+    if "Hashes" in meta:
+        parsed_hashes = _parse_hashes(meta["Hashes"])
+        if parsed_hashes:
+            meta["hashes"] = parsed_hashes
+            meta["hash_algorithms"] = list(parsed_hashes.keys())
+    return meta
+
+
 def _parse_xml_record(xml_input: str | bytes | ET.Element) -> dict[str, Any]:
     """Parse Sysmon XML string, bytes, or Element into a flat field dictionary."""
     if isinstance(xml_input, (str, bytes)):
-        text = xml_input.decode("utf-8", errors="replace") if isinstance(xml_input, bytes) else xml_input
+        if isinstance(xml_input, bytes):
+            try:
+                text = xml_input.decode("utf-8-sig")
+            except UnicodeDecodeError as e:
+                raise SysmonParseError(f"Sysmon XML is not valid UTF-8: {e}") from e
+        else:
+            text = xml_input.lstrip("\ufeff")
         if not text.strip():
             raise SysmonParseError("Sysmon XML record is empty")
+        _check_safe_xml(text)
         try:
             root = ET.fromstring(text)
         except ET.ParseError as e:
@@ -67,37 +200,51 @@ def _parse_xml_record(xml_input: str | bytes | ET.Element) -> dict[str, Any]:
         raise SysmonParseError(f"Unsupported XML record type: {type(xml_input).__name__}")
 
     data: dict[str, Any] = {}
-
-    def local_tag(elem: ET.Element) -> str:
-        return elem.tag.split("}")[-1]
-
-    root_tag = local_tag(root)
+    root_tag = _local_tag(root)
     if root_tag != "Event":
         raise SysmonParseError(f"Expected root tag 'Event', got '{root_tag}'")
 
+    has_system = False
     for child in root:
-        ltag = local_tag(child)
+        ltag = _local_tag(child)
         if ltag == "System":
+            has_system = True
             for sc in child:
-                stag = local_tag(sc)
+                stag = _local_tag(sc)
                 if stag == "EventID":
                     data["EventID"] = (sc.text or "").strip()
                 elif stag == "EventRecordID":
                     data["EventRecordID"] = (sc.text or "").strip()
                 elif stag == "Computer":
                     data["Computer"] = (sc.text or "").strip()
+                elif stag == "Channel":
+                    data["Channel"] = (sc.text or "").strip()
+                elif stag == "Provider":
+                    pname = sc.attrib.get("Name")
+                    if pname:
+                        data["Provider"] = pname.strip()
+                    pguid = sc.attrib.get("Guid")
+                    if pguid:
+                        data["ProviderGuid"] = pguid.strip()
+                elif stag == "Security":
+                    uid = sc.attrib.get("UserID")
+                    if uid:
+                        # Keep System Security UserID distinct from EventData User
+                        data["SecurityUserID"] = uid.strip()
                 elif stag == "TimeCreated":
                     st = sc.attrib.get("SystemTime")
                     if st:
                         data["TimeCreated"] = st.strip()
         elif ltag == "EventData":
             for dc in child:
-                dtag = local_tag(dc)
+                dtag = _local_tag(dc)
                 if dtag == "Data":
                     name = dc.attrib.get("Name")
                     if name:
                         data[name] = (dc.text or "").strip()
 
+    if has_system:
+        data["_has_system"] = True
     return data
 
 
@@ -112,11 +259,23 @@ def _extract_dict_record(rec: dict[str, Any]) -> dict[str, Any]:
     # System block
     system = rec.get("System")
     if isinstance(system, dict):
+        flat["_has_system"] = True
         for k, v in system.items():
             if k == "TimeCreated" and isinstance(v, dict):
                 st = v.get("@SystemTime") or v.get("SystemTime")
                 if st:
                     flat["TimeCreated"] = str(st).strip()
+            elif k == "Provider" and isinstance(v, dict):
+                pname = v.get("@Name") or v.get("Name")
+                if pname:
+                    flat["Provider"] = str(pname).strip()
+                pguid = v.get("@Guid") or v.get("Guid")
+                if pguid:
+                    flat["ProviderGuid"] = str(pguid).strip()
+            elif k == "Security" and isinstance(v, dict):
+                suid = v.get("@UserID") or v.get("UserID")
+                if suid:
+                    flat["SecurityUserID"] = str(suid).strip()
             elif isinstance(v, (str, int, float)):
                 flat[k] = str(v).strip()
 
@@ -147,8 +306,8 @@ def _extract_dict_record(rec: dict[str, Any]) -> dict[str, Any]:
 def parse_sysmon_eid1(
     record: str | bytes | dict[str, Any] | ET.Element | Any,
     *,
-    site_id: str = "site-01",
-    scenario_id: str = "T1566.001",
+    site_id: str = "site-unknown",
+    scenario_id: str = "",
     event_id: str | None = None,
     severity_id: int = 3,
     **ext_kwargs: Any,
@@ -161,8 +320,8 @@ def parse_sysmon_eid1(
     Parameters:
         record: A Sysmon EID 1 event as an XML string/bytes, python-evtx Record,
                 ElementTree Element, or pre-extracted dict.
-        site_id: Deployment site ID (default "site-01").
-        scenario_id: Scenario or ATT&CK scenario tag (default "T1566.001").
+        site_id: Deployment site ID (default "site-unknown").
+        scenario_id: Scenario or ATT&CK scenario tag (default "").
         event_id: Optional explicit event ID override.
         severity_id: OCSF severity ID (default 3: Medium).
         **ext_kwargs: Additional defence extensions merged into `unmapped`.
@@ -177,8 +336,16 @@ def parse_sysmon_eid1(
     if record is None:
         raise SysmonParseError("Sysmon record cannot be None")
 
+    site_id = (site_id or "").strip() or "site-unknown"
+
     if isinstance(record, (str, bytes)):
-        clean_str = record.decode("utf-8", errors="replace").strip() if isinstance(record, bytes) else record.strip()
+        if isinstance(record, bytes):
+            try:
+                clean_str = record.decode("utf-8-sig").strip()
+            except UnicodeDecodeError as e:
+                raise SysmonParseError(f"Sysmon record is not valid UTF-8: {e}") from e
+        else:
+            clean_str = record.lstrip("\ufeff").strip()
         if not clean_str:
             raise SysmonParseError("Sysmon record string is empty")
         if clean_str.startswith("{"):
@@ -207,7 +374,8 @@ def parse_sysmon_eid1(
     else:
         raise SysmonParseError(f"Unsupported record type: {type(record).__name__}")
 
-    # Validate Event ID: must be 1 if present
+    # Validate Provider, Channel, and EventID
+    _validate_sysmon_provider_channel(flat, require_eid=bool(flat.get("_has_system")))
     eid = flat.get("EventID")
     if eid is not None and str(eid).strip() and str(eid).strip() != "1":
         raise SysmonParseError(f"Expected Sysmon Event ID 1 (Process Creation), got {eid}")
@@ -230,7 +398,7 @@ def parse_sysmon_eid1(
         cmd_line = flat.get("command_line", flat.get("cmd_line", ""))
     cmd_line = str(cmd_line).strip()
 
-    # Validate required User field
+    # Validate required User field (strictly EventData User, NOT System Security UserID)
     user = flat.get("User") or flat.get("user")
     if not user or not str(user).strip():
         raise SysmonParseError("Sysmon EID 1 record missing required 'User' field")
@@ -300,6 +468,11 @@ def parse_sysmon_eid1(
 
     if domain:
         ev["user"]["domain"] = domain
+
+    # Preserve Sysmon forensic metadata under unmapped["sysmon"] without altering OCSF core keys
+    sysmon_meta = _build_sysmon_metadata(flat)
+    if sysmon_meta:
+        ev["unmapped"]["sysmon"] = sysmon_meta
 
     # OCSF Process and Actor specifications
     ev["process"]["file"] = {

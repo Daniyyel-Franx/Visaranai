@@ -88,9 +88,11 @@ class GraphEdge(BaseModel):
     evidence_event_ids: list[str] = Field(default_factory=list)
     severity: str = "low"
     animated: bool = False
-    # Sigma match evidence: field-path -> matched-value dict populated when
-    # technique_id originates from SigmaEngine (absent for hardcoded edges).
+    # Sigma / correlation / direct evidence attribution
     evidence: dict[str, Any] = Field(default_factory=dict)
+    detection_source: str = ""
+    sigma_matches: list[dict[str, Any]] = Field(default_factory=list)
+    techniques: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class GraphResponse(BaseModel):
@@ -111,7 +113,7 @@ class BlastRadiusResponse(BaseModel):
     incident_id: str
     # Decision: if multiple target hosts are implicated, we compute for each
     # and return a list — callers can take the max or render a per-host overlay.
-    hosts: list[dict[str, Any]]  # [{host, score, contributing_nodes}]
+    hosts: list[dict[str, Any]]  # [{host, score, contributing_nodes, error}]
 
 
 # ----------------------------- Incidents -----------------------------
@@ -218,16 +220,28 @@ class SimulateActionResponse(BaseModel):
 
 # ----------------------------- Raw Ingestion -----------------------------
 class RawIngestRequest(BaseModel):
-    source_type: str  # "sysmon", "auditd_execve", "auditd_file", "ssh_auth", "zeek_conn"
+    source_type: str
     records: list[Any]
-    site_id: str = "site-01"
+    site_id: str = "site-unknown"
+    collection_year: Optional[int] = None
+
+
+class IgnoredRecordSummary(BaseModel):
+    line_number: Optional[int] = None
+    reason: str
+    raw: str
 
 
 class IngestResponse(BaseModel):
     source_type: str
+    total_examined: int = 0
+    parsed: int = 0
     ingested: int
     duplicates: int
+    ignored: int = 0
+    rejected: int = 0
     errors: list[str] = Field(default_factory=list)
+    ignored_records: list[IgnoredRecordSummary] = Field(default_factory=list)
     incident_id: str | None = None
     status: str = "success"
 

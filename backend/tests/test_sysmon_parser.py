@@ -4,7 +4,11 @@ from __future__ import annotations
 import pytest
 
 from app.services import graph_builder, normalizer, ocsf
-from app.services.parsers.sysmon_to_ocsf import SysmonParseError, parse_sysmon_eid1
+from app.services.parsers.sysmon_to_ocsf import (
+    SysmonParseError,
+    extract_xml_events,
+    parse_sysmon_eid1,
+)
 
 
 SAMPLE_EID1_XML = """<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
@@ -112,10 +116,7 @@ def test_sysmon_eid1_matches_ocsf_shape_field_for_field(sysmon_eid1_xml, sysmon_
         },
     }
 
-    # 1. Exact equality with ocsf.py reference builder
-    assert parsed_xml == expected
-
-    # 2. Strict field-for-field shape verification
+    # 1. Core OCSF equality (all top-level keys and core unmapped keys match ocsf.py builder)
     assert set(parsed_xml.keys()) == set(expected.keys())
     assert set(parsed_xml["process"].keys()) == set(expected["process"].keys())
     assert set(parsed_xml["process"]["parent_process"].keys()) == set(expected["process"]["parent_process"].keys())
@@ -123,7 +124,34 @@ def test_sysmon_eid1_matches_ocsf_shape_field_for_field(sysmon_eid1_xml, sysmon_
     assert set(parsed_xml["actor"].keys()) == set(expected["actor"].keys())
     assert set(parsed_xml["device"].keys()) == set(expected["device"].keys())
     assert set(parsed_xml["metadata"].keys()) == set(expected["metadata"].keys())
-    assert set(parsed_xml["unmapped"].keys()) == set(expected["unmapped"].keys())
+    assert set(expected["unmapped"].keys()).issubset(set(parsed_xml["unmapped"].keys()))
+    for k in expected:
+        if k != "unmapped":
+            assert parsed_xml[k] == expected[k]
+    for k, v in expected["unmapped"].items():
+        assert parsed_xml["unmapped"][k] == v
+
+    # Forensic Sysmon metadata is preserved under unmapped["sysmon"]
+    sm = parsed_xml["unmapped"]["sysmon"]
+    assert sm["EventRecordID"] == "1042"
+    assert sm["Provider"] == "Microsoft-Windows-Sysmon"
+    assert sm["Channel"] == "Microsoft-Windows-Sysmon/Operational"
+    assert sm["SecurityUserID"] == "S-1-5-21-123456789-1001"
+    assert sm["ProcessGuid"] == "{5770385F-0000-0000-0000-000000000001}"
+    assert sm["ParentProcessGuid"] == "{5770385F-0000-0000-0000-000000000003}"
+    assert sm["ProcessId"] == "4912"
+    assert sm["ParentProcessId"] == "2840"
+    assert sm["RuleName"] == "technique_id=T1059.003,technique_name=Windows Command Shell"
+    assert sm["Hashes"] == "SHA256=A1B2C3D4E5F67890"
+    assert sm["hashes"] == {"SHA256": "A1B2C3D4E5F67890"}
+    assert sm["CurrentDirectory"] == "C:\\Users\\victim\\Downloads\\"
+    assert sm["OriginalFileName"] == "Cmd.Exe"
+    assert sm["ParentCommandLine"] == '"C:\\Program Files\\Microsoft Office\\root\\Office16\\WINWORD.EXE" /n "Q4_Invoice.docm"'
+    assert sm["ParentUser"] == "CORP\\victim"
+    assert sm["LogonId"] == "0x3e7"
+    assert sm["LogonGuid"] == "{5770385F-0000-0000-0000-000000000002}"
+    assert sm["IntegrityLevel"] == "Medium"
+    assert sm["TerminalSessionId"] == "1"
 
     # 3. Core OCSF contract assertions
     assert parsed_xml["class_uid"] == 1007
@@ -139,15 +167,17 @@ def test_sysmon_eid1_matches_ocsf_shape_field_for_field(sysmon_eid1_xml, sysmon_
     assert parsed_xml["device"]["hostname"] == "FIN-WS-01.corp.local"
     assert parsed_xml["unmapped"]["scenario_id"] == "T1566.001"
 
-    # 4. Dict input parsing matches identically
+    # 4. Dict input parsing matches core OCSF identically
     parsed_dict = parse_sysmon_eid1(sysmon_eid1_dict, site_id="site-01", scenario_id="T1566.001")
-    assert parsed_dict == expected
+    for k in expected:
+        if k != "unmapped":
+            assert parsed_dict[k] == expected[k]
     assert set(parsed_dict.keys()) == set(expected.keys())
 
     # 5. ElementTree Element parsing matches identically
     import xml.etree.ElementTree as ET
     parsed_elem = parse_sysmon_eid1(ET.fromstring(sysmon_eid1_xml), site_id="site-01", scenario_id="T1566.001")
-    assert parsed_elem == expected
+    assert parsed_elem == parsed_xml
 
     # 6. python-evtx Record (object with .xml() method) matches identically
     class MockEvtxRecord:
@@ -155,7 +185,7 @@ def test_sysmon_eid1_matches_ocsf_shape_field_for_field(sysmon_eid1_xml, sysmon_
             return sysmon_eid1_xml
 
     parsed_evtx = parse_sysmon_eid1(MockEvtxRecord(), site_id="site-01", scenario_id="T1566.001")
-    assert parsed_evtx == expected
+    assert parsed_evtx == parsed_xml
 
     # 7. Pipeline integration: normalizer.py accepts the parsed event deterministically
     norm_event = normalizer.normalize(parsed_xml)
@@ -281,3 +311,84 @@ def test_sysmon_parser_malformed_input_raises_exception(malformed_input, error_m
     """Assert malformed or truncated inputs raise SysmonParseError with clear message."""
     with pytest.raises(SysmonParseError, match=error_match):
         parse_sysmon_eid1(malformed_input)
+
+
+def test_sysmon_events_wrapper_and_security_uid_separation():
+    """Verify <Events> container parsing, namespace handling, and Security UserID separation."""
+    doc = """<?xml version="1.0" encoding="utf-8"?>
+<Events>
+  <Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+    <System>
+      <Provider Name="Microsoft-Windows-Sysmon" Guid="{5770385F-C22A-43E0-BF4C-06F5698FFBD9}"/>
+      <EventID>1</EventID>
+      <TimeCreated SystemTime="2026-10-13T14:02:12.0000000Z"/>
+      <EventRecordID>5001</EventRecordID>
+      <Channel>Microsoft-Windows-Sysmon/Operational</Channel>
+      <Computer>DESKTOP-DLHJ81F</Computer>
+      <Security UserID="S-1-5-18"/>
+    </System>
+    <EventData>
+      <Data Name="RuleName">technique_id=T1566.001,technique_name=Spearphishing Attachment</Data>
+      <Data Name="UtcTime">2026-10-13 14:02:12.000</Data>
+      <Data Name="ProcessGuid">{0e47f45a-f1cb-4d8f-9b8b-97a8700e0c02}</Data>
+      <Data Name="ProcessId">6100</Data>
+      <Data Name="Image">C:\\Windows\\System32\\cmd.exe</Data>
+      <Data Name="CommandLine">cmd.exe /c powershell.exe -ExecutionPolicy Bypass -NoProfile -WindowStyle Hidden</Data>
+      <Data Name="User">DESKTOP-DLHJ81F\\vboxuser</Data>
+      <Data Name="ParentProcessGuid">{3aee351a-ebb5-4e5a-9ecb-d2e2f11dbca2}</Data>
+      <Data Name="ParentImage">C:\\Program Files\\Microsoft Office\\root\\Office16\\WINWORD.EXE</Data>
+      <Data Name="ParentCommandLine">"C:\\Program Files\\Microsoft Office\\root\\Office16\\WINWORD.EXE" "Invoice_October2026.docm"</Data>
+    </EventData>
+  </Event>
+</Events>"""
+    elems = extract_xml_events(doc)
+    assert len(elems) == 1
+    ev = parse_sysmon_eid1(elems[0])
+    assert ev["event_id"] == "SYSMON-5001"
+    assert ev["site_id"] == "site-unknown"
+    assert ev["unmapped"]["scenario_id"] == ""
+    assert ev["user"]["name"] == "vboxuser"
+    assert ev["user"]["domain"] == "DESKTOP-DLHJ81F"
+    assert ev["process"]["name"] == "cmd.exe"
+    assert ev["actor"]["process"]["name"] == "WINWORD.EXE"
+    assert ev["unmapped"]["sysmon"]["SecurityUserID"] == "S-1-5-18"
+    assert ev["unmapped"]["sysmon"]["ProcessGuid"] == "{0e47f45a-f1cb-4d8f-9b8b-97a8700e0c02}"
+    assert ev["unmapped"]["sysmon"]["ParentProcessGuid"] == "{3aee351a-ebb5-4e5a-9ecb-d2e2f11dbca2}"
+
+
+def test_sysmon_rejects_non_sysmon_provider_and_security_uid_only():
+    """Verify Windows Security events and events lacking EventData User are rejected."""
+    sec_xml = """<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+      <System>
+        <Provider Name="Microsoft-Windows-Security-Auditing"/>
+        <EventID>4624</EventID>
+        <EventRecordID>10</EventRecordID>
+        <Channel>Security</Channel>
+        <TimeCreated SystemTime="2026-10-13T14:02:12Z"/>
+      </System>
+      <EventData>
+        <Data Name="Image">cmd.exe</Data>
+        <Data Name="CommandLine">cmd</Data>
+        <Data Name="User">CORP\\user</Data>
+      </EventData>
+    </Event>"""
+    with pytest.raises(SysmonParseError, match="Unsupported event provider"):
+        parse_sysmon_eid1(sec_xml)
+
+    no_proc_user_xml = """<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+      <System>
+        <Provider Name="Microsoft-Windows-Sysmon"/>
+        <EventID>1</EventID>
+        <EventRecordID>11</EventRecordID>
+        <Channel>Microsoft-Windows-Sysmon/Operational</Channel>
+        <TimeCreated SystemTime="2026-10-13T14:02:12Z"/>
+        <Security UserID="S-1-5-18"/>
+      </System>
+      <EventData>
+        <Data Name="Image">C:\\Windows\\System32\\cmd.exe</Data>
+        <Data Name="CommandLine">cmd.exe</Data>
+        <Data Name="UtcTime">2026-10-13 14:02:12.000</Data>
+      </EventData>
+    </Event>"""
+    with pytest.raises(SysmonParseError, match="missing required 'User' field"):
+        parse_sysmon_eid1(no_proc_user_xml)

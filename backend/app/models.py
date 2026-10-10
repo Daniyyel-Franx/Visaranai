@@ -140,3 +140,18 @@ class ReplayRun(SQLModel, table=True):
     event_count: int = 0
     duplicate_count: int = 0
     created_at: str = Field(default_factory=_now)
+
+
+class IgnoredLogRecord(SQLModel, table=True):
+    """Preserves intentionally ignored non-target raw log lines for later inspection."""
+    __tablename__ = "ignored_log_records"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    ingest_run_id: str = Field(index=True)
+    source_type: str = Field(index=True)
+    site_id: str = Field(default="site-unknown", index=True)
+    line_number: Optional[int] = None
+    reason: str = ""
+    raw_line: str = ""
+    source: str = Field(default="live", index=True)
+    created_at: str = Field(default_factory=_now)

@@ -67,7 +67,7 @@ def compute_features(identity: str, events: Iterable[dict[str, Any]]) -> dict[st
             if d:
                 destinations.add(d)
             traffic = ev.get("traffic") or {}
-            total_bytes += int(traffic.get("bytes_out", 0)) + int(traffic.get("bytes_in", 0))
+            total_bytes += int(traffic.get("bytes_out") or 0) + int(traffic.get("bytes_in") or 0)
         elif cls == "process_activity":
             proc = ev.get("process") or {}
             cmd = (proc.get("cmd_line") or "").lower()
