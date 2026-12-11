@@ -17,7 +17,13 @@ from .detection.sigma_engine import SigmaEngine
 
 _SIGMA_ENGINE = SigmaEngine()
 
-SEV_RANK = {"informational": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
+SEV_RANK = {
+    "informational": 0,
+    "low": 1,
+    "medium": 2,
+    "high": 3,
+    "critical": 4,
+}
 
 _TECHNIQUE_NAME_BY_ID = {
     "T1059": "Command and Scripting Interpreter",
@@ -29,7 +35,6 @@ _TECHNIQUE_NAME_BY_ID = {
     "T1003.001": "OS Credential Dumping: LSASS Memory",
     "T1003.008": "OS Credential Dumping: /etc/passwd and /etc/shadow",
 }
-
 
 def _stable_id(prefix: str, *parts: str) -> str:
     blob = "|".join(parts)
