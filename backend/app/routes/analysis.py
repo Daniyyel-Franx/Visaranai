@@ -74,6 +74,22 @@ async def analyze(incident_id: str, session: Session = Depends(get_session)) -> 
          "evidence_event_ids": f.evidence_event_ids_json}
         for f in findings
     ]
+    if not findings_dicts:
+        for edge in (incident.graph_json or {}).get("edges", []):
+            if edge.get("detection_source") == "sigma_rule" and edge.get("sigma_matches"):
+                ev_ids = edge.get("evidence_event_ids") or []
+                for m in edge["sigma_matches"]:
+                    tactics = ", ".join(m.get("tactics") or [])
+                    findings_dicts.append({
+                        "rule_id": f"SIGMA-{m.get('rule_id', '')}",
+                        "title": m.get("rule_title", "Sigma Match"),
+                        "severity": edge.get("severity", "high"),
+                        "attack_techniques": [
+                            {"id": tid, "name": m.get("rule_title", tid), "tactic": tactics}
+                            for tid in (m.get("technique_ids") or [])
+                        ],
+                        "evidence_event_ids": ev_ids,
+                    })
 
     # 1) retrieve approved knowledge
     query = incident.title + " " + " ".join(t.get("id", "") for f in findings for t in (f.attack_techniques_json or []))

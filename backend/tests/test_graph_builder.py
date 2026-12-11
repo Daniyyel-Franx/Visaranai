@@ -90,3 +90,56 @@ def test_lsass_edge_from_sigma():
     # The edge must reference the event ID
     assert "EVT-LSASS-001" in edge["evidence_event_ids"]
 
+
+def test_graph_retains_all_sigma_matches_and_distinguishes_benign():
+    """Verify multi-match Sigma retention without dropping techniques, and benign processes stay clean."""
+    from app.services.parsers.sysmon_to_ocsf import extract_xml_events, parse_sysmon_eid1
+
+    doc = """<Events><Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+      <System>
+        <Provider Name="Microsoft-Windows-Sysmon"/>
+        <EventID>1</EventID>
+        <EventRecordID>5001</EventRecordID>
+        <TimeCreated SystemTime="2026-10-13T14:02:12Z"/>
+        <Computer>DESKTOP-DLHJ81F</Computer>
+      </System>
+      <EventData>
+        <Data Name="RuleName">technique_id=T1566.001,technique_name=Spearphishing Attachment</Data>
+        <Data Name="UtcTime">2026-10-13 14:02:12.000</Data>
+        <Data Name="ProcessGuid">{0e47f45a-f1cb-4d8f-9b8b-97a8700e0c02}</Data>
+        <Data Name="Image">C:\\Windows\\System32\\cmd.exe</Data>
+        <Data Name="CommandLine">cmd.exe /c powershell.exe -ExecutionPolicy Bypass -NoProfile -WindowStyle Hidden</Data>
+        <Data Name="User">DESKTOP-DLHJ81F\\vboxuser</Data>
+        <Data Name="ParentImage">C:\\Program Files\\Microsoft Office\\root\\Office16\\WINWORD.EXE</Data>
+        <Data Name="ParentCommandLine">"C:\\Program Files\\Microsoft Office\\root\\Office16\\WINWORD.EXE" "Invoice_October2026.docm"</Data>
+      </EventData>
+    </Event></Events>"""
+    ev = parse_sysmon_eid1(extract_xml_events(doc)[0], site_id="site-win")
+    g = graph_builder.build_graph([ev], "INC-WIN")
+    proc_edges = [e for e in g["edges"] if e["id"] == "e:host_proc:DESKTOP-DLHJ81F:cmd.exe"]
+    assert len(proc_edges) == 1
+    edge = proc_edges[0]
+    assert edge["detection_source"] == "sigma_rule"
+    assert len(edge["sigma_matches"]) >= 3
+    tids = {t["technique_id"] for t in edge["techniques"]}
+    assert {"T1059.003", "T1059", "T1204.002", "T1059.001"}.issubset(tids)
+    # RuleName T1566.001 must NOT be blindly copied as a confirmed technique
+    assert "T1566.001" not in tids
+
+    # Benign notepad event must remain direct_evidence with no technique
+    benign_ev = {
+        "event_id": "EVT-BENIGN-1",
+        "event_class": "process_activity",
+        "event_time": "2026-10-13T14:05:00Z",
+        "severity_id": 1,
+        "site_id": "site-win",
+        "user": {"name": "vboxuser"},
+        "device": {"hostname": "DESKTOP-DLHJ81F"},
+        "process": {"name": "notepad.exe", "cmd_line": "notepad.exe notes.txt", "file": {"path": r"C:\Windows\notepad.exe"}},
+    }
+    gb = graph_builder.build_graph([benign_ev])
+    be = [e for e in gb["edges"] if e["id"] == "e:host_proc:DESKTOP-DLHJ81F:notepad.exe"][0]
+    assert be["technique_id"] == ""
+    assert be["detection_source"] == "direct_evidence"
+    assert be["severity"] == "low"
+

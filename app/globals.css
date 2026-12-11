@@ -209,14 +209,14 @@
 .react-flow__minimap-mask {
   fill: rgba(11, 18, 32, 0.6);
 }
-.rakshak-scroll::-webkit-scrollbar {
+.visaranai-scroll::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
-.rakshak-scroll::-webkit-scrollbar-thumb {
+.visaranai-scroll::-webkit-scrollbar-thumb {
   background: var(--border);
   border-radius: 4px;
 }
-.rakshak-scroll::-webkit-scrollbar-track {
+.visaranai-scroll::-webkit-scrollbar-track {
   background: transparent;
 }

@@ -75,7 +75,7 @@ export function TelemetryFeed({ siteFilter }: { siteFilter?: string } = {}) {
         </div>
       </div>
 
-      <div className="rakshak-scroll flex-1 space-y-1.5 overflow-y-auto pr-1">
+      <div className="visaranai-scroll flex-1 space-y-1.5 overflow-y-auto pr-1">
         {isLoading && items.length === 0 ? (
           Array.from({ length: 6 }).map((_, i) => <Skeleton key={i} className="h-14 w-full" />)
         ) : error ? (
@@ -127,7 +127,7 @@ export function TelemetryFeed({ siteFilter }: { siteFilter?: string } = {}) {
             </DialogTitle>
           </DialogHeader>
           {selected ? (
-            <div className="space-y-3 overflow-y-auto rakshak-scroll">
+            <div className="space-y-3 overflow-y-auto visaranai-scroll">
               <div className="grid grid-cols-2 gap-2 text-xs">
                 <Field label="Event time" value={selected.event_time} />
                 <Field label="Received" value={selected.received_time} />
@@ -140,7 +140,7 @@ export function TelemetryFeed({ siteFilter }: { siteFilter?: string } = {}) {
                 <p className="mb-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
                   Raw OCSF-compatible JSON
                 </p>
-                <pre className="rakshak-scroll max-h-72 overflow-auto rounded-md border bg-background p-3 font-mono text-[10px] leading-relaxed text-foreground">
+                <pre className="visaranai-scroll max-h-72 overflow-auto rounded-md border bg-background p-3 font-mono text-[10px] leading-relaxed text-foreground">
                   {JSON.stringify(selected, null, 2)}
                 </pre>
               </div>

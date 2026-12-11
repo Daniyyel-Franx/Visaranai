@@ -2,7 +2,7 @@
 setlocal enabledelayedexpansion
 
 echo ====================================================
-echo RAKSHAK-AI STARTUP
+echo VISARANAI STARTUP
 echo ====================================================
 
 :: 1. Determine repository root
@@ -56,11 +56,11 @@ if errorlevel 1 (
 
 :: 7. Start backend
 echo [INFO] Starting FastAPI Backend...
-start "Rakshak Backend" /D "%BACKEND%" cmd /k "!PYTHON_CMD! -m uvicorn app.main:app --reload --port 8000"
+start "Visaranai Backend" /D "%BACKEND%" cmd /k "!PYTHON_CMD! -m uvicorn app.main:app --reload --port 8000"
 
 :: 8. Start frontend
 echo [INFO] Starting Next.js Frontend...
-start "Rakshak Frontend" /D "%FRONTEND%" cmd /k "npm run dev"
+start "Visaranai Frontend" /D "%FRONTEND%" cmd /k "npm run dev"
 
 echo [INFO] Waiting for backend (http://localhost:8000)...
 set /a attempts=0
@@ -95,7 +95,7 @@ if errorlevel 1 (
 echo [INFO] Frontend is UP.
 
 echo ====================================================
-echo RAKSHAK-AI STARTUP COMPLETE
+echo VISARANAI STARTUP COMPLETE
 echo Backend: http://localhost:8000
 echo Frontend: http://localhost:3000
 echo ====================================================

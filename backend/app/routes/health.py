@@ -28,6 +28,7 @@ async def health(session: Session = Depends(get_session)) -> HealthResponse:
         overall_status = "degraded"
         
     return HealthResponse(
+        app_name=settings.app_name,
         status=overall_status,
         ollama_available=ollama["available"],
         ollama_model=settings.ollama_model,

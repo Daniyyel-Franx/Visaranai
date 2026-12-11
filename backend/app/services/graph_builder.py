@@ -464,7 +464,11 @@ def build_graph(events: list[dict[str, Any]], incident_id: str = "", engine: Sig
                 hit.evidence_event_ids,
                 hit.severity,
                 True,
-                extra={"detection_source": "custom_correlation", "evidence": hit.evidence},
+                extra={
+                    "detection_source": "custom_correlation",
+                    "evidence": hit.evidence,
+                    "techniques": list(hit.attack_techniques),
+                },
             )
         elif hit.rule_id == "CORR-ZEEK-SCAN":
             for dip in hit.evidence.get("distinct_target_ips", []):
@@ -481,7 +485,11 @@ def build_graph(events: list[dict[str, Any]], incident_id: str = "", engine: Sig
                         hit.evidence_event_ids,
                         hit.severity,
                         True,
-                        extra={"detection_source": "custom_correlation", "evidence": hit.evidence},
+                        extra={
+                            "detection_source": "custom_correlation",
+                            "evidence": hit.evidence,
+                            "techniques": list(hit.attack_techniques),
+                        },
                     )
 
     # attach incident node linking to the highest-severity entities

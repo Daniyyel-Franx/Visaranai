@@ -1,7 +1,7 @@
 {
   "policy_version": "1.0",
   "simulation_only": true,
-  "description": "Policy for SIMULATED response actions in the Rakshak-AI cyber-range. No action ever executes real shell, firewall or account changes.",
+  "description": "Policy for SIMULATED response actions in the Visaranai cyber-range. No action ever executes real shell, firewall or account changes.",
   "risk_classes": {
     "R0": "Read-only / evidentiary. No approval required.",
     "R1": "Low-impact reversible containment (simulated). Approval recommended.",

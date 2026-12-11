@@ -1,4 +1,4 @@
-"""Rakshak-AI FastAPI application entrypoint.
+"""Visaranai FastAPI application entrypoint.
 
 Synthetic cyber-range demonstrator. Defensive only. No real intrusion,
 exploitation, scanning or response actions are performed anywhere.

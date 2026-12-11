@@ -229,7 +229,7 @@ export function DashboardShell() {
             <div>
               <div className="flex items-center gap-2">
                 <span className="font-mono text-xs font-bold tracking-widest text-[#00f0ff]">
-                  RAKSHAK-AI
+                  VISARANAI
                 </span>
                 <span className="font-mono text-[9px] text-muted-foreground">//</span>
                 <span className="font-mono text-[9px] font-semibold text-[#00e5a3] tracking-wider">
@@ -865,7 +865,7 @@ function TacticalIncidentList({
           No incidents match current filter.
         </p>
       ) : (
-        <div className="space-y-2 max-h-[460px] overflow-y-auto pr-1 rakshak-scroll">
+        <div className="space-y-2 max-h-[460px] overflow-y-auto pr-1 visaranai-scroll">
           {[...incidents]
             .sort((a, b) => b.risk_score - a.risk_score)
             .map((i) => {

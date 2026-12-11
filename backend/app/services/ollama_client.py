@@ -18,7 +18,7 @@ import httpx
 
 from ..config import settings
 
-logger = logging.getLogger("rakshak.ollama")
+logger = logging.getLogger("visaranai.ollama")
 
 SYSTEM_PROMPT = (
     "You are a defensive SOC analyst copilot operating inside a synthetic cyber-range. "

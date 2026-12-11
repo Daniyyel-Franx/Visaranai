@@ -50,3 +50,39 @@ def test_findings_cite_evidence():
     for f in res["findings"]:
         assert f["evidence_event_ids"]
         assert all(eid in valid_ids for eid in f["evidence_event_ids"])
+
+
+def test_ssh_brute_rule_requires_matching_src_dst_and_sudo_uses_t1548_003():
+    from app.services import ocsf
+
+    unrelated = [
+        ocsf.build_authentication(
+            event_id="U1", time="2026-10-13T14:00:00+00:00", user="admin",
+            src_ip="10.0.0.1", src_host="10.0.0.1", dst_host="host-a",
+            success=False, site_id="site-01", scenario_id="",
+        ),
+        ocsf.build_authentication(
+            event_id="U2", time="2026-10-13T14:00:05+00:00", user="root",
+            src_ip="10.0.0.2", src_host="10.0.0.2", dst_host="host-a",
+            success=False, site_id="site-01", scenario_id="",
+        ),
+        ocsf.build_authentication(
+            event_id="U3", time="2026-10-13T14:00:10+00:00", user="ops",
+            src_ip="10.0.0.3", src_host="10.0.0.3", dst_host="host-b",
+            success=True, site_id="site-01", scenario_id="",
+        ),
+    ]
+    res_unrelated = risk_engine.evaluate(unrelated)
+    assert not any(f["rule_id"] == "R-SSH-BRUTE" for f in res_unrelated["findings"])
+
+    sudo_ev = ocsf.build_process_activity(
+        event_id="SUDO-1", time="2026-10-13T14:04:12+00:00", user="vboxuser",
+        host="ubuntu", process_name="sudo", cmd_line="sudo /usr/bin/cat /etc/shadow",
+        site_id="site-01", scenario_id="",
+    )
+    res_sudo = risk_engine.evaluate([sudo_ev])
+    priv = [f for f in res_sudo["findings"] if f["rule_id"] == "R-PRIV-ACTION"][0]
+    tids = {t["id"] for t in priv["attack_techniques"]}
+    assert "T1548.003" in tids
+    assert "T1548.001" not in tids
+    assert "T1003.008" not in tids

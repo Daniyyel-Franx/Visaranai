@@ -14,7 +14,9 @@ detection:
       - '/passwd'
       - '/login'
       - '/sshd'
-  condition: selection and not filter
+  filter_failed:
+    status_id: 2
+  condition: selection and not filter and not filter_failed
 tags:
   - attack.credential_access
   - attack.t1003.008

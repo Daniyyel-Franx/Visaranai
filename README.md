@@ -1,11 +1,11 @@
-# Rakshak-AI
+# Visaranai
 
 **DFIR-Based Attack Chain Reconstruction and Dynamic Blast-Radius Assessment Using Graph Analysis and Local LLMs**
 
-Rakshak-AI is a local-first cybersecurity and Digital Forensics and Incident Response (DFIR) platform designed to reconstruct attack chains from forensic telemetry, correlate evidence, visualize incidents as deterministic graphs, and dynamically assess the potential blast radius of a compromised asset.
+Visaranai is a local-first cybersecurity and Digital Forensics and Incident Response (DFIR) platform designed to reconstruct attack chains from forensic telemetry, correlate evidence, visualize incidents as deterministic graphs, and dynamically assess the potential blast radius of a compromised asset.
 
 ## 1. Project Overview
-Rakshak-AI provides security analysts with a powerful, deterministic pipeline to ingest logs, extract meaningful events, and map them to known MITRE ATT&CK techniques. It builds relational graphs of incidents, enabling visual comprehension of complex attack paths and the subsequent topological exposure of infrastructure.
+Visaranai provides security analysts with a powerful, deterministic pipeline to ingest logs, extract meaningful events, and map them to known MITRE ATT&CK techniques. It builds relational graphs of incidents, enabling visual comprehension of complex attack paths and the subsequent topological exposure of infrastructure.
 
 ## 2. Problem Statement / Motivation
 Modern DFIR requires correlating disparate forensic logs into a coherent narrative. Manual correlation is slow and prone to missing latent relationships, while traditional SIEM tools often produce alert fatigue without context. There is a need for a local, privacy-preserving tool that translates raw evidence directly into causal attack graphs and impact assessments.
@@ -77,12 +77,12 @@ $$BlastRadius(h) = \sum_{n \in Reachable(h)} w(n) \cdot \frac{1}{1 + d_{min}(h, 
 - **$d_{min}(h, n)$**: Shortest-path hop distance computed via NetworkX `single_source_shortest_path_length(G, h, cutoff=4)`. The compromised host itself ($d=0$) is excluded to avoid double-counting.
 
 ### Target Canonicalization & Alias Normalization
-Raw telemetry and forensic log sources often refer to infrastructure via diverse identifiers (e.g., Linux auditd logs using `target-linux-01`, syslog using `edge-fw-01`, or FQDNs). Rakshak-AI deterministically canonicalizes host identifiers against the environmental trust topology prior to graph traversal.
+Raw telemetry and forensic log sources often refer to infrastructure via diverse identifiers (e.g., Linux auditd logs using `target-linux-01`, syslog using `edge-fw-01`, or FQDNs). Visaranai deterministically canonicalizes host identifiers against the environmental trust topology prior to graph traversal.
 
 ### Material Limitations
 1. **Trust Topology vs. Attack Chain:** The blast-radius calculation uses the separate infrastructure trust topology (credentials, network trusts), not the causal attack chain. Evidence of compromise on host $A$ does not prove that an attacker has already reached host $B$.
 2. **Path Multiplicity:** Path multiplicity weighting (accounting for multiple redundant trust paths between assets) is currently out of scope and documented as future work.
-3. **Unmapped / Isolated Assets:** If an asset is not registered in the environmental topology or has zero outbound trust edges, Rakshak-AI returns an explicit descriptive status (`Target host is not mapped to the configured topology` or `Target exists in topology but has no evidence-backed reachable nodes`), never fabricating artificial connections.
+3. **Unmapped / Isolated Assets:** If an asset is not registered in the environmental topology or has zero outbound trust edges, Visaranai returns an explicit descriptive status (`Target host is not mapped to the configured topology` or `Target exists in topology but has no evidence-backed reachable nodes`), never fabricating artificial connections.
 
 ## 14. Frontend Architecture
 The Next.js frontend delivers a set of specialized DFIR workspaces. It relies heavily on local state and React Flow for complex data visualization, presenting technical information in a clean, high-contrast, dark-mode environment.
@@ -91,7 +91,7 @@ The Next.js frontend delivers a set of specialized DFIR workspaces. It relies he
 The FastAPI backend serves as the deterministic engine. It handles database transactions, executes parsing and normalization pipelines, runs the detection engine, calculates graph topologies, and exposes a RESTful API.
 
 ## 16. Data Provenance / Demo vs Live
-Rakshak-AI strictly isolates data origins. "Demo" telemetry allows for safe, repeatable testing of complex scenarios (e.g., coordinated campaigns), while "Live" telemetry represents actively ingested forensic logs. The two data sources never silently contaminate each other.
+Visaranai strictly isolates data origins. "Demo" telemetry allows for safe, repeatable testing of complex scenarios (e.g., coordinated campaigns), while "Live" telemetry represents actively ingested forensic logs. The two data sources never silently contaminate each other.
 
 ## 17. Offline Replay / Link-Loss Workflow
 To guarantee reliability in unstable network conditions, the frontend can queue events offline and deterministically replay them when the connection is restored, ensuring zero data loss during critical DFIR operations.
@@ -106,6 +106,7 @@ The local telemetry pipeline allows analysts to ingest raw sysmon, auditd, or ot
 - `app/`: Next.js routing and page layouts.
 
 ## 20. Installation Prerequisites
+- Repository: `https://github.com/Daniyyel-Franx/Visaranai` (`git clone https://github.com/Daniyyel-Franx/Visaranai.git && cd Visaranai`)
 - Python 3.11
 - Node.js
 - npm
@@ -158,7 +159,11 @@ npm run build
 ```
 
 ## 27. Security / Development Considerations
-This is a local-first application designed for safe forensic analysis. The SQLite database is excluded from version control to prevent exposing sensitive telemetry. Standard security practices apply: do not commit `.env` secrets or raw forensic data to the repository.
+This is a local-first application designed for safe forensic analysis. The SQLite database (`backend/visaranai.db`) is excluded from version control to prevent exposing sensitive telemetry. Standard security practices apply: do not commit `.env` secrets or raw forensic data to the repository.
+
+### Configuration & Rebranding Migration
+- Default SQLite database path: `backend/visaranai.db` (migrated from the legacy `rakshak.db` file).
+- Environment variables resolve in precedence order: `VISARANAI_*` (preferred, e.g., `VISARANAI_DATABASE_URL`, `VISARANAI_APP_NAME`), unprefixed (`DATABASE_URL`, `APP_NAME`), and legacy `RAKSHAK_*` fallbacks (`RAKSHAK_DATABASE_URL`, `RAKSHAK_APP_NAME`).
 
 ## 28. Current Part 1 Capabilities
 - Full deterministic analysis pipeline

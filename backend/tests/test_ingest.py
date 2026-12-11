@@ -332,3 +332,103 @@ def test_ingest_auditd_grouped_file_and_zeek_tsv_upload(client: TestClient):
     assert rz.status_code == 200, rz.text
     assert rz.json()["ingested"] == 1
     assert rz.json()["status"] == "success"
+
+
+def test_e2e_sysmon_and_ubuntu_graph_and_blast_radius_compatibility(client: TestClient):
+    """Verify full upload -> DB -> incident/graph -> ATT&CK evidence -> blast radius compatibility."""
+    client.post("/api/scenarios/clear")
+
+    # 1. Windows Sysmon XML upload -> Sigma graph edge retains multiple execution techniques, NOT T1566.001
+    sysmon_doc = """<?xml version="1.0" encoding="utf-8"?>
+<Events>
+  <Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+    <System>
+      <Provider Name="Microsoft-Windows-Sysmon" Guid="{5770385F-C22A-43E0-BF4C-06F5698FFBD9}"/>
+      <EventID>1</EventID>
+      <TimeCreated SystemTime="2026-10-13T14:02:12.0000000Z"/>
+      <EventRecordID>5999</EventRecordID>
+      <Channel>Microsoft-Windows-Sysmon/Operational</Channel>
+      <Computer>DESKTOP-DLHJ81F</Computer>
+      <Security UserID="S-1-5-18"/>
+    </System>
+    <EventData>
+      <Data Name="RuleName">technique_id=T1566.001,technique_name=Spearphishing Attachment</Data>
+      <Data Name="UtcTime">2026-10-13 14:02:12.000</Data>
+      <Data Name="ProcessGuid">{0e47f45a-f1cb-4d8f-9b8b-97a8700e0c02}</Data>
+      <Data Name="Image">C:\\Windows\\System32\\cmd.exe</Data>
+      <Data Name="CommandLine">cmd.exe /c powershell.exe -ExecutionPolicy Bypass -NoProfile -WindowStyle Hidden</Data>
+      <Data Name="User">DESKTOP-DLHJ81F\\vboxuser</Data>
+      <Data Name="ParentImage">C:\\Program Files\\Microsoft Office\\root\\Office16\\WINWORD.EXE</Data>
+      <Data Name="ParentCommandLine">"C:\\Program Files\\Microsoft Office\\root\\Office16\\WINWORD.EXE" "Invoice_October2026.docm"</Data>
+    </EventData>
+  </Event>
+</Events>"""
+    r_win = client.post(
+        "/api/ingest/file",
+        files={"file": ("sysmon.xml", io.BytesIO(sysmon_doc.encode("utf-8")), "application/xml")},
+        data={"source_type": "sysmon", "site_id": "site-win"},
+    )
+    assert r_win.status_code == 200
+    win_inc_id = r_win.json()["incident_id"]
+    assert win_inc_id
+    win_inc = client.get(f"/api/incidents/{win_inc_id}").json()
+    assert win_inc["title"].startswith("Sigma: ")
+    assert win_inc["risk_score"] >= 70.0
+    win_analysis = client.post(f"/api/analyze/{win_inc_id}").json()
+    assert any(t["id"] == "T1059.003" for t in win_analysis["attack_techniques"])
+    assert not any(t["id"] == "T1566.001" for t in win_analysis["attack_techniques"])
+    win_graph = client.get(f"/api/incidents/{win_inc_id}/graph").json()
+    proc_edges = [e for e in win_graph["edges"] if e.get("detection_source") == "sigma_rule"]
+    assert len(proc_edges) == 1
+    assert "T1566.001" not in {t["technique_id"] for t in proc_edges[0]["techniques"]}
+    assert "T1059.003" in {t["technique_id"] for t in proc_edges[0]["techniques"]}
+
+    # 2. Windows Security XML rejected cleanly by Sysmon parser
+    win_sec_xml = """<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+      <System><Provider Name="Microsoft-Windows-Security-Auditing"/><EventID>4624</EventID><EventRecordID>1</EventRecordID><Channel>Security</Channel><TimeCreated SystemTime="2026-10-13T14:00:00Z"/></System>
+      <EventData><Data Name="TargetUserName">vboxuser</Data></EventData>
+    </Event>"""
+    r_sec = client.post(
+        "/api/ingest/file",
+        files={"file": ("security.xml", io.BytesIO(win_sec_xml.encode("utf-8")), "application/xml")},
+        data={"source_type": "sysmon", "site_id": "site-win"},
+    )
+    assert r_sec.status_code == 200
+    assert r_sec.json()["status"] == "error"
+    assert any("Unsupported event provider" in err for err in r_sec.json()["errors"])
+
+    # 3. Binary PCAP rejected honestly under zeek_conn
+    r_pcap = client.post(
+        "/api/ingest/file",
+        files={"file": ("cap.pcap", io.BytesIO(b"\xd4\xc3\xb2\xa1\x02\x00\x04\x00"), "application/octet-stream")},
+        data={"source_type": "zeek_conn", "site_id": "site-net"},
+    )
+    assert r_pcap.status_code == 200
+    assert r_pcap.json()["status"] == "error"
+    assert any("raw PCAP upload is not supported" in err for err in r_pcap.json()["errors"])
+
+    # 4. Ubuntu auth.log -> SSH brute force correlation + sudo T1548.003 + blast-radius endpoint returns 200
+    ubuntu_log = "\n".join([
+        "2026-10-13T14:03:11.230145+00:00 ubuntu sshd[3010]: Failed password for invalid user admin from 192.168.56.102 port 49716 ssh2",
+        "2026-10-13T14:03:15.540192+00:00 ubuntu sshd[3015]: Failed password for root from 192.168.56.102 port 49717 ssh2",
+        "2026-10-13T14:03:19.810249+00:00 ubuntu sshd[3020]: Failed password for invalid user guest from 192.168.56.102 port 49718 ssh2",
+        "2026-10-13T14:03:23.940120+00:00 ubuntu sshd[3025]: Failed password for invalid user support from 192.168.56.102 port 49719 ssh2",
+        "2026-10-13T14:03:31.450192+00:00 ubuntu sshd[3032]: Accepted password for vboxuser from 192.168.56.102 port 49721 ssh2",
+        "2026-10-13T14:04:12.890124+00:00 ubuntu sudo: vboxuser : TTY=pts/1 ; PWD=/home/vboxuser ; USER=root ; COMMAND=/usr/bin/cat /etc/shadow",
+    ])
+    r_ub = client.post(
+        "/api/ingest/file",
+        files={"file": ("auth.log", io.BytesIO(ubuntu_log.encode("utf-8")), "text/plain")},
+        data={"source_type": "ssh_auth", "site_id": "site-ubuntu"},
+    )
+    assert r_ub.status_code == 200
+    ub_inc_id = r_ub.json()["incident_id"]
+    assert ub_inc_id
+    ub_graph = client.get(f"/api/incidents/{ub_inc_id}/graph").json()
+    edge_tids = {e["technique_id"] for e in ub_graph["edges"] if e.get("technique_id")}
+    assert {"T1110.001", "T1021.004", "T1548.003"}.issubset(edge_tids)
+    # Must NOT fabricate T1003.008 (/etc/shadow file read) from sudo string alone
+    assert "T1003.008" not in edge_tids
+
+    br = client.get(f"/api/incidents/{ub_inc_id}/blast-radius")
+    assert br.status_code == 200

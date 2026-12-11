@@ -7,7 +7,7 @@ const geistSans = Geist({ subsets: ["latin"], variable: "--font-geist-sans" })
 const geistMono = Geist_Mono({ subsets: ["latin"], variable: "--font-geist-mono" })
 
 export const metadata: Metadata = {
-  title: "Rakshak-AI | Mission-Aware Cyber Defence SOC",
+  title: "Visaranai | Mission-Aware Cyber Defence SOC",
   description:
     "Synthetic cyber-range demonstrator: OCSF telemetry, deterministic attack-path graphs, behavioural anomaly scoring and an evidence-grounded local AI analyst copilot. Simulation only.",
   generator: "v0.app",

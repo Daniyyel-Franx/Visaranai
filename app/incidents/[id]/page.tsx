@@ -73,7 +73,7 @@ export default function IncidentPage({ params }: { params: Promise<{ id: string 
           </Link>
           <div className="flex items-center gap-2">
             <Shield className="h-4 w-4 text-[var(--chart-1)]" />
-            <span className="text-sm font-semibold">Rakshak-AI</span>
+            <span className="text-sm font-semibold">Visaranai</span>
           </div>
           <div className="ml-auto">
             <ConnectionStatus />

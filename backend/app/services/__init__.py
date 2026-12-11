@@ -1,1 +1,1 @@
-"""Service layer for Rakshak-AI (deterministic analytics + local AI copilot)."""
+"""Service layer for Visaranai (deterministic analytics + local AI copilot)."""

@@ -241,11 +241,22 @@ export async function getLinkStatus(): Promise<{ online: boolean; queued: number
   return { online: isOnline, queued: queueCount }
 }
 
+export interface IgnoredRecordSummary {
+  line_number?: number | null
+  reason: string
+  raw: string
+}
+
 export interface IngestResponse {
   source_type: string
+  total_examined?: number
+  parsed?: number
   ingested: number
   duplicates: number
+  ignored?: number
+  rejected?: number
   errors: string[]
+  ignored_records?: IgnoredRecordSummary[]
   incident_id: string | null
   status: string
 }
@@ -254,6 +265,7 @@ export async function ingestRawLogs(body: {
   source_type: string
   records: unknown[]
   site_id?: string
+  collection_year?: number
 }): Promise<IngestResponse> {
   const res = await fetch(`${API_BASE}/api/ingest/raw`, {
     method: "POST",
@@ -271,12 +283,16 @@ export async function ingestRawLogs(body: {
 export async function ingestLogFile(
   file: File,
   sourceType: string,
-  siteId: string = "site-01",
+  siteId: string = "site-unknown",
+  collectionYear?: number,
 ): Promise<IngestResponse> {
   const formData = new FormData()
   formData.append("file", file)
   formData.append("source_type", sourceType)
   formData.append("site_id", siteId)
+  if (collectionYear !== undefined) {
+    formData.append("collection_year", String(collectionYear))
+  }
 
   const res = await fetch(`${API_BASE}/api/ingest/file`, {
     method: "POST",

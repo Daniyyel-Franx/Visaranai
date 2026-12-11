@@ -1,9 +1,10 @@
-// Rakshak-AI frontend types. Mirror of backend Pydantic response models.
+// Visaranai frontend types. Mirror of backend Pydantic response models.
 // No `any` is used for API data anywhere in the app.
 
 export type ConnectionMode = "live" | "seeded"
 
 export interface HealthResponse {
+  app_name?: string
   status: string
   ollama_available: boolean
   ollama_model: string

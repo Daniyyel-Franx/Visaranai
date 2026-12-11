@@ -17,7 +17,7 @@ from typing import Any
 
 from ..config import KNOWLEDGE_DIR, settings
 
-logger = logging.getLogger("rakshak.retrieval")
+logger = logging.getLogger("visaranai.retrieval")
 
 _KNOWLEDGE_FILES = [
     "attack_techniques.json",

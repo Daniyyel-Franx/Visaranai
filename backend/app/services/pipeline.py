@@ -153,8 +153,35 @@ def _detect_and_store(session: Session, events: list[dict[str, Any]], scenario_i
         select(Incident).where(Incident.incident_id == incident["incident_id"])
     ).first()
     graph = graph_builder.build_graph(events, incident["incident_id"])
+
+    # If Risk Engine produced no findings but Sigma matched on the attack graph,
+    # surface the Sigma detection summary on the Incident row without merging
+    # Sigma rules into Risk Engine's Finding table.
+    if not findings:
+        sigma_edges = [
+            e for e in graph.get("edges", [])
+            if e.get("detection_source") == "sigma_rule" and e.get("sigma_matches")
+        ]
+        if sigma_edges:
+            titles = list(dict.fromkeys(
+                m.get("rule_title", "")
+                for e in sigma_edges
+                for m in (e.get("sigma_matches") or [])
+                if m.get("rule_title")
+            ))
+            if titles:
+                extra_n = len(titles) - 1
+                incident["title"] = (
+                    f"Sigma: {titles[0]}" if extra_n == 0 else f"Sigma: {titles[0]} (+{extra_n} more)"
+                )
+            sev_floors = {"low": 15.0, "medium": 45.0, "high": 70.0, "critical": 85.0}
+            max_edge_floor = max(sev_floors.get(e.get("severity", "low"), 15.0) for e in sigma_edges)
+            incident["risk_score"] = round(max(float(incident["risk_score"]), max_edge_floor), 1)
+            incident["confidence"] = round(max(float(incident["confidence"]), 0.65), 2)
+
     if existing:
         # deterministic re-run: refresh derived fields, no duplicate row
+        existing.title = incident["title"]
         existing.risk_score = incident["risk_score"]
         existing.confidence = incident["confidence"]
         existing.graph_json = graph

@@ -10,6 +10,7 @@ RiskClass = Literal["R0", "R1", "R2", "R3"]
 
 # ----------------------------- Health -----------------------------
 class HealthResponse(BaseModel):
+    app_name: str = "Visaranai: Mission-Aware Cyber Defence SOC"
     status: str = "ok"
     ollama_available: bool = False
     ollama_model: str

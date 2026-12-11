@@ -5,6 +5,7 @@ import { z } from "zod"
 // silently ignored.
 
 export const healthSchema = z.object({
+  app_name: z.string().optional(),
   status: z.string(),
   ollama_available: z.boolean(),
   ollama_model: z.string(),

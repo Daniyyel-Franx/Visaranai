@@ -76,10 +76,10 @@ const SAMPLE_PAYLOADS: Record<string, { desc: string; raw: string }> = {
     ),
   },
   ssh_auth: {
-    desc: "OpenSSH syslog: Failed brute force followed by accepted login",
-    raw: `Jan 15 02:10:01 edge-fw-01 sshd[9101]: Failed password for invalid user root from 203.0.113.195 port 44100 ssh2
-Jan 15 02:10:04 edge-fw-01 sshd[9102]: Failed password for invalid user admin from 203.0.113.195 port 44102 ssh2
-Jan 15 02:10:09 edge-fw-01 sshd[9103]: Accepted password for sysops from 203.0.113.195 port 44104 ssh2`,
+    desc: "OpenSSH syslog (ISO-8601): Failed brute force followed by accepted login",
+    raw: `2026-10-13T14:03:11.230145+00:00 ubuntu sshd[3010]: Failed password for invalid user admin from 192.168.56.102 port 49716 ssh2
+2026-10-13T14:03:15.540192+00:00 ubuntu sshd[3015]: Failed password for root from 192.168.56.102 port 49717 ssh2
+2026-10-13T14:03:31.450192+00:00 ubuntu sshd[3032]: Accepted password for vboxuser from 192.168.56.102 port 49721 ssh2`,
   },
   zeek_conn: {
     desc: "Zeek conn.log: C2 outbound TLS beacon session",
@@ -113,7 +113,8 @@ interface LogIngestionModalProps {
 export function LogIngestionModal({ open, onClose, onSelectIncident }: LogIngestionModalProps) {
   const { mutate } = useSWRConfig()
   const [sourceType, setSourceType] = useState<string>("sysmon")
-  const [siteId, setSiteId] = useState<string>("site-01")
+  const [siteId, setSiteId] = useState<string>("site-unknown")
+  const [collectionYear, setCollectionYear] = useState<string>("")
   const [inputMode, setInputMode] = useState<"text" | "file">("text")
   const [rawText, setRawText] = useState<string>(SAMPLE_PAYLOADS.sysmon.raw)
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
@@ -144,6 +145,8 @@ export function LogIngestionModal({ open, onClose, onSelectIncident }: LogIngest
 
     try {
       let res: IngestResponse
+      const parsedYear = collectionYear.trim() ? Number(collectionYear.trim()) : undefined
+      const effectiveSite = siteId.trim() || "site-unknown"
 
       if (inputMode === "file") {
         if (!selectedFile) {
@@ -151,7 +154,7 @@ export function LogIngestionModal({ open, onClose, onSelectIncident }: LogIngest
           setLoading(false)
           return
         }
-        res = await ingestLogFile(selectedFile, sourceType, siteId)
+        res = await ingestLogFile(selectedFile, sourceType, effectiveSite, parsedYear)
       } else {
         if (!rawText.trim()) {
           setErrorMsg("Please enter or paste raw log data.")
@@ -176,7 +179,8 @@ export function LogIngestionModal({ open, onClose, onSelectIncident }: LogIngest
         res = await ingestRawLogs({
           source_type: sourceType,
           records,
-          site_id: siteId,
+          site_id: effectiveSite,
+          ...(parsedYear ? { collection_year: parsedYear } : {}),
         })
       }
 
@@ -238,11 +242,12 @@ export function LogIngestionModal({ open, onClose, onSelectIncident }: LogIngest
                 onChange={(e) => handleTypeChange(e.target.value)}
                 className="w-full rounded border border-[rgba(0,240,255,0.2)] bg-[#05070d] px-2.5 py-1.5 font-mono text-xs text-[#00f0ff] focus:border-[#00f0ff] focus:outline-none"
               >
-                <option value="sysmon">Windows Sysmon EID 1 (Process Creation)</option>
+                <option value="sysmon">Windows Sysmon EID 1 (Process Creation XML/JSON)</option>
+                <option value="auditd">Linux auditd Log (grouped raw / JSON)</option>
                 <option value="auditd_execve">Linux auditd EXECVE (Process Exec)</option>
                 <option value="auditd_file">Linux auditd File Watch (/etc/shadow)</option>
                 <option value="ssh_auth">OpenSSH Syslog (auth.log)</option>
-                <option value="zeek_conn">Zeek Network Log (conn.log)</option>
+                <option value="zeek_conn">Zeek Network Log (conn.log TSV/JSON)</option>
               </select>
             </div>
 
@@ -254,11 +259,26 @@ export function LogIngestionModal({ open, onClose, onSelectIncident }: LogIngest
                 type="text"
                 value={siteId}
                 onChange={(e) => setSiteId(e.target.value)}
-                placeholder="e.g. site-01"
+                placeholder="e.g. site-01 or site-unknown"
                 className="w-full rounded border border-[rgba(0,240,255,0.2)] bg-[#05070d] px-2.5 py-1.5 font-mono text-xs text-[#e1e2ec] focus:border-[#00f0ff] focus:outline-none"
               />
             </div>
           </div>
+
+          {sourceType === "ssh_auth" && (
+            <div>
+              <label className="block font-mono text-[10px] uppercase text-[#849495] mb-1">
+                Collection Year (optional — required only for BSD syslog timestamps lacking a year)
+              </label>
+              <input
+                type="number"
+                value={collectionYear}
+                onChange={(e) => setCollectionYear(e.target.value)}
+                placeholder="Leave blank for ISO-8601 timestamps (e.g. 2026 for BSD)"
+                className="w-full rounded border border-[rgba(0,240,255,0.2)] bg-[#05070d] px-2.5 py-1.5 font-mono text-xs text-[#e1e2ec] focus:border-[#00f0ff] focus:outline-none"
+              />
+            </div>
+          )}
 
           {/* Mode Tabs */}
           <div className="flex items-center justify-between border-b border-[rgba(0,240,255,0.1)] pb-2">
@@ -386,7 +406,11 @@ export function LogIngestionModal({ open, onClose, onSelectIncident }: LogIngest
                 </Badge>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-[10px]">
+              <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 font-mono text-[10px]">
+                <div className="rounded bg-[#05070d]/60 p-2">
+                  <div className="text-[#849495]">EXAMINED</div>
+                  <div className="text-sm font-bold text-[#e1e2ec]">{result.total_examined ?? (result.ingested + result.duplicates + result.errors.length)}</div>
+                </div>
                 <div className="rounded bg-[#05070d]/60 p-2">
                   <div className="text-[#849495]">INGESTED</div>
                   <div className="text-sm font-bold text-[#00f0ff]">{result.ingested}</div>
@@ -396,16 +420,31 @@ export function LogIngestionModal({ open, onClose, onSelectIncident }: LogIngest
                   <div className="text-sm font-bold text-[#849495]">{result.duplicates}</div>
                 </div>
                 <div className="rounded bg-[#05070d]/60 p-2">
-                  <div className="text-[#849495]">ERRORS</div>
-                  <div className="text-sm font-bold text-[#ffb020]">{result.errors.length}</div>
+                  <div className="text-[#849495]">IGNORED</div>
+                  <div className="text-sm font-bold text-[#849495]">{result.ignored ?? 0}</div>
+                </div>
+                <div className="rounded bg-[#05070d]/60 p-2">
+                  <div className="text-[#849495]">REJECTED</div>
+                  <div className="text-sm font-bold text-[#ffb020]">{result.rejected ?? result.errors.length}</div>
                 </div>
                 <div className="rounded bg-[#05070d]/60 p-2">
                   <div className="text-[#849495]">INCIDENT</div>
                   <div className="text-xs font-bold text-[#00e5a3] truncate">
-                    {result.incident_id ?? "No rule triggered"}
+                    {result.incident_id ?? "None"}
                   </div>
                 </div>
               </div>
+
+              {result.errors.length > 0 && (
+                <div className="max-h-24 overflow-y-auto rounded bg-[#05070d]/80 p-2 font-mono text-[10px] text-[#ff6b8b] space-y-1">
+                  {result.errors.slice(0, 10).map((err, i) => (
+                    <div key={i} className="truncate" title={err}>• {err}</div>
+                  ))}
+                  {result.errors.length > 10 && (
+                    <div className="text-[#849495]">...and {result.errors.length - 10} more error(s)</div>
+                  )}
+                </div>
+              )}
 
               {result.incident_id && onSelectIncident && (
                 <div className="pt-1">

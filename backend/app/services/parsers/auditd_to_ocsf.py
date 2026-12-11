@@ -481,6 +481,10 @@ def parse_file_watch(
         **ext_kwargs,
     )
 
+    # Reflect syscall failure (e.g. EACCES) when success="no"
+    if str(record.get("success", "")).strip().lower() in ("no", "false", "0"):
+        ev["status_id"] = 2
+
     # Enrich with process that touched the file if available
     exe = record.get("exe")
     if exe:

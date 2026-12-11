@@ -13,9 +13,6 @@ from typing import Any
 
 from . import anomaly, feature_engine, graph_builder
 from .detection import correlation_engine
-from .detection.sigma_engine import SigmaEngine
-
-_SIGMA_ENGINE = SigmaEngine()
 
 SEV_RANK = {
     "informational": 0,
@@ -68,22 +65,24 @@ def _mission_impact(events: list[dict[str, Any]]) -> str:
 
 # ------------------------- individual rules -------------------------
 def _rule_ssh_brute(events, site, scenario) -> dict | None:
-    auth = [e for e in events if e.get("event_class") == "authentication"]
-    failed = [e for e in auth if int(e.get("status_id", 1)) == 2]
-    success = [e for e in auth if int(e.get("status_id", 1)) == 1]
-    if len(failed) >= 2 and success:
-        evidence = [e["event_id"] for e in failed] + [success[0]["event_id"]]
-        return {
-            "rule_id": "R-SSH-BRUTE",
-            "title": "SSH brute-force followed by successful authentication",
-            "severity": "high",
-            "attack_techniques": [
-                {"id": "T1110", "name": "Brute Force", "tactic": "Credential Access"},
-                {"id": "T1021.004", "name": "Remote Services: SSH", "tactic": "Lateral Movement"},
-            ],
-            "evidence_event_ids": evidence,
-        }
-    return None
+    hits = correlation_engine.correlate_ssh_brute_force(events)
+    if not hits:
+        return None
+    evidence: list[str] = []
+    for h in hits:
+        for eid in h.evidence_event_ids:
+            if eid not in evidence:
+                evidence.append(eid)
+    return {
+        "rule_id": "R-SSH-BRUTE",
+        "title": "SSH brute-force followed by successful authentication",
+        "severity": "high",
+        "attack_techniques": [
+            {"id": "T1110.001", "name": "Brute Force: Password Guessing", "tactic": "Credential Access"},
+            {"id": "T1021.004", "name": "Remote Services: SSH", "tactic": "Lateral Movement"},
+        ],
+        "evidence_event_ids": evidence,
+    }
 
 
 def _rule_payload(events, site, scenario) -> dict | None:
@@ -96,9 +95,14 @@ def _rule_payload(events, site, scenario) -> dict | None:
         if e.get("event_class") == "network_activity" and (e.get("url") or {}).get("url_string"):
             hits.append(e["event_id"])
     if hits:
+        is_synthetic = str(scenario or "").startswith("SCENARIO_")
         return {
             "rule_id": "R-PAYLOAD-RETRIEVAL",
-            "title": "Synthetic payload retrieval on target host",
+            "title": (
+                "Synthetic payload retrieval on target host"
+                if is_synthetic
+                else "Payload download / execution command observed on target host"
+            ),
             "severity": "high",
             "attack_techniques": [
                 {"id": "T1105", "name": "Ingress Tool Transfer", "tactic": "Command and Control"},
@@ -153,20 +157,45 @@ def _rule_insider_offhours(events, site, scenario) -> dict | None:
 
 def _rule_privilege(events, site, scenario) -> dict | None:
     hits = []
+    saw_sudo = False
+    saw_other = False
     for e in events:
         if e.get("event_class") == "process_activity":
-            cmd = ((e.get("process") or {}).get("cmd_line") or "").lower()
-            if any(k in cmd for k in ("sudo", "useradd", "passwd", "chown root", "systemctl")):
+            proc = e.get("process") or {}
+            pname = str(proc.get("name") or "").lower()
+            cmd = str(proc.get("cmd_line") or "").lower()
+            unmapped = e.get("unmapped") or {}
+            if pname == "sudo" or "sudo" in unmapped or "sudo" in cmd:
+                saw_sudo = True
+                hits.append(e["event_id"])
+            elif any(k in cmd for k in ("useradd", "passwd", "chown root", "systemctl")):
+                saw_other = True
                 hits.append(e["event_id"])
     if hits:
+        techniques = []
+        if saw_sudo:
+            techniques.append({
+                "id": "T1548.003",
+                "name": "Abuse Elevation Control Mechanism: Sudo and Sudo Caching",
+                "tactic": "Privilege Escalation",
+            })
+        if saw_other:
+            techniques.append({
+                "id": "T1548",
+                "name": "Abuse Elevation Control Mechanism",
+                "tactic": "Privilege Escalation",
+            })
+        title = (
+            "Sudo command invoked (elevation/target access unverified)"
+            if (saw_sudo and not saw_other)
+            else "Privileged action executed"
+        )
         return {
             "rule_id": "R-PRIV-ACTION",
-            "title": "Privileged action executed",
+            "title": title,
             "severity": "medium",
-            "attack_techniques": [
-                {"id": "T1548", "name": "Abuse Elevation Control Mechanism", "tactic": "Privilege Escalation"},
-            ],
-            "evidence_event_ids": hits,
+            "attack_techniques": techniques,
+            "evidence_event_ids": list(dict.fromkeys(hits)),
         }
     return None
 
@@ -276,7 +305,14 @@ def _build_incident(events, findings, features, anomaly_score, graph_score,
     ]
 
     mission_impact = _mission_impact(events)
-    title = findings[0]["title"] if findings else "Behavioural anomaly detected"
+    if findings:
+        title = findings[0]["title"]
+    elif authorized:
+        title = "Authorized maintenance activity"
+    elif anomaly_score >= 0.3:
+        title = "Behavioural anomaly detected"
+    else:
+        title = "Observed telemetry activity (no rules triggered)"
     incident_id = _stable_id("INC", scenario_id, site, findings[0]["rule_id"] if findings else "anomaly",
                              evidence_refs[0] if evidence_refs else "")
 

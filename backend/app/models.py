@@ -1,4 +1,4 @@
-"""SQLModel ORM table definitions for the Rakshak-AI prototype.
+"""SQLModel ORM table definitions for the Visaranai prototype.
 
 JSON-typed columns store structured OCSF sub-objects and prototype extensions.
 All timestamps are stored as ISO-8601 strings for deterministic replay.

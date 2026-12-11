@@ -1,0 +1,28 @@
+title: Command Line References PowerShell With Suspicious Flags (Unverified Child)
+id: 22222222-2222-2222-2222-222222222224
+status: experimental
+level: medium
+author: project team
+description: Observed parent process CommandLine references powershell/pwsh with bypass or hidden flags; does not prove an independent powershell.exe process event was captured.
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  selection_ps:
+    CommandLine|contains:
+      - 'powershell'
+      - 'pwsh'
+  selection_flags:
+    CommandLine|contains:
+      - '-ExecutionPolicy Bypass'
+      - '-ep bypass'
+      - '-WindowStyle Hidden'
+      - '-w hidden'
+  filter_direct_ps:
+    Image|endswith:
+      - '\powershell.exe'
+      - '\pwsh.exe'
+  condition: selection_ps and selection_flags and not filter_direct_ps
+tags:
+  - attack.execution
+  - attack.t1059.001

@@ -46,10 +46,23 @@ class ExtractionResult:
     errors: list[str] = field(default_factory=list)
 
 
+PCAP_MAGIC_HEADERS = (
+    b"\xd4\xc3\xb2\xa1",
+    b"\xa1\xb2\xc3\xd4",
+    b"\x4d\x3c\xb2\xa1",
+    b"\xa1\xb2\x3c\x4d",
+    b"\x0a\x0d\x0d\x0a",  # pcapng
+)
+
+
 def _decode_utf8_strict(content: bytes) -> str:
     if content.startswith(EVTX_MAGIC):
         raise ValueError(
-            "Uploaded file is a binary Windows EVTX log (ElfFile header); select 'evtx' parser instead of text/XML."
+            "Uploaded file is a binary Windows EVTX log (ElfFile header); binary EVTX upload is not currently supported — export events as Sysmon XML."
+        )
+    if any(content.startswith(m) for m in PCAP_MAGIC_HEADERS):
+        raise ValueError(
+            "Uploaded file is a binary PCAP/PCAPNG packet capture; raw PCAP upload is not supported — generate Zeek conn.log TSV first."
         )
     try:
         return content.decode("utf-8-sig")
